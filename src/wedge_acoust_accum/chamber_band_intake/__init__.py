@@ -5,7 +5,7 @@ from .dto import (
     MaskedExclusion,
     WedgeCandidate,
 )
-from .facade import ChamberBandIntakeService, parse_candidate_dict
+from .facade import ChamberBandIntakeService, fingerprint_intake_result, parse_candidate_dict
 
 __all__ = [
     "BandWindowWatermark",
@@ -14,5 +14,6 @@ __all__ = [
     "IntakeResult",
     "MaskedExclusion",
     "WedgeCandidate",
+    "fingerprint_intake_result",
     "parse_candidate_dict",
 ]

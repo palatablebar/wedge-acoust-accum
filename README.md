@@ -53,6 +53,14 @@ PYTHONPATH=src python3 -m wedge_acoust_accum.cli serve --host 127.0.0.1 --port 8
 | `GET` | `/api/v1/acoustic/state` | 查询当前规则版本、排序权重、水位线与检查点摘要 |
 | `GET` | `/api/v1/acoustic/audit` | 查询提交记录、隔离壁面与换版清空审计事件 |
 | `POST` | `/api/v1/acoustic/rollback` | 注册/切换或基于乐观锁原子回滚声学规则版本 |
+| `POST` | `/api/v1/acoustic/retract` | 撤回已提交批并同步重建规范状态（未知批号返回 `404`） |
+
+## 提交一致性与出榜决策
+
+- **乱序并发收敛**：SQLite 提交日志是唯一事实源；派生状态（归约桶、排序权重、隔离墙）恒等于当前规则纪元内未撤回提交按 `batch_key` 规范序的确定性重放。同一组候选批无论按何种顺序、并发或重复上报，最终校准结果完全一致。
+- **幂等与拒收**：相同 `batch_key` + 相同内容指纹的重传逐字返回首次发布的回执；相同 `batch_key` + 不同内容返回 HTTP `409`；同批内重复 `candidate_id` 仅计一次。
+- **撤回等价**：`retract` 持久化撤回标记后同步重建，排位与隔离墙与从未接收该批时一致，重启后可复现。
+- **预算内出榜**：每份回执携带 `publication.mode`（`final`/`provisional`）与 `publication.basis` 决策依据。乱序到达触发核对时，系统按实测校准估计重建时延与峰值内存，落在 `PublicationPolicy` 预算（内存预算与压测 `linear_memory_ok` 的 32768 KB 上限一致）内则内联核对出 `final`，否则先出 `provisional` 并延期核对，避免撤回核对拖慢多消声室并发选配。
 
 架构文档（`docs/DESIGN.md` 与 `docs/SPEC.md`）已预留二期扩展切点：混合长度动态微批打包对齐、双版本影子灰度与回滚隔离、以及按壁面置信度自适应降权与增量对账快照。
 

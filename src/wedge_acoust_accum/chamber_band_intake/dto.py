@@ -81,6 +81,7 @@ class IntakeResult:
     exclusions: tuple[MaskedExclusion, ...]
     future_leaked_ids: tuple[str, ...]
     band_counts: dict[float, int] = field(default_factory=dict)
+    duplicate_candidates: int = 0
 
     @property
     def total_received(self) -> int:
@@ -88,4 +89,5 @@ class IntakeResult:
             len(self.active_candidates)
             + len(self.masked_candidates)
             + len(self.future_leaked_ids)
+            + self.duplicate_candidates
         )

@@ -7,6 +7,10 @@ class OptimisticLockError(RuntimeError):
     """Raised when a versioned rule mutation fails its expected active version guard."""
 
 
+class BatchContentMismatchError(ValueError):
+    """Raised when a batch_key is resubmitted with different effective content."""
+
+
 @dataclass(frozen=True, slots=True)
 class AcousticRuleVersion:
     """Versioned acoustic impedance and ranking rule propagated across pipeline modules."""
@@ -70,6 +74,15 @@ class WedgeCheckpointRecord:
     accumulator_digest: str
     quarantined_walls: tuple[str, ...]
     created_at: float
+
+
+@dataclass(frozen=True, slots=True)
+class CommittedBatchPayload:
+    """One committed (non-retracted) batch row joined with its persisted payload."""
+
+    record: "BandCommitRecord"
+    payload: dict[str, object]
+    payload_bytes: int
 
 
 @dataclass(frozen=True, slots=True)

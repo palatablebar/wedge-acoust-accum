@@ -1,6 +1,8 @@
 from .dto import (
     AcousticRuleVersion,
     BandCommitRecord,
+    BatchContentMismatchError,
+    CommittedBatchPayload,
     CommitReceipt,
     OptimisticLockError,
     RollbackReceipt,
@@ -12,6 +14,8 @@ __all__ = [
     "AcousticRuleVersion",
     "AcousticVersionWalStore",
     "BandCommitRecord",
+    "BatchContentMismatchError",
+    "CommittedBatchPayload",
     "CommitReceipt",
     "OptimisticLockError",
     "RollbackReceipt",

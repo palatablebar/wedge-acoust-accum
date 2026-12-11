@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+import dataclasses
+import hashlib
+import json
 import math
 from typing import Iterable, Mapping
 
@@ -15,6 +18,37 @@ from .dto import (
 
 def _is_finite_value(value: float) -> bool:
     return isinstance(value, (int, float)) and math.isfinite(float(value))
+
+
+_CANDIDATE_FIELDS = tuple(f.name for f in dataclasses.fields(WedgeCandidate))
+
+
+def candidate_to_dict(cand: WedgeCandidate) -> dict[str, object]:
+    """Flat field mapping of one candidate (values are immutable primitives)."""
+    return {name: getattr(cand, name) for name in _CANDIDATE_FIELDS}
+
+
+def candidate_content_key(cand: WedgeCandidate) -> str:
+    """Serialize one candidate into a deterministic canonical content string."""
+    return json.dumps(candidate_to_dict(cand), sort_keys=True, separators=(",", ":"))
+
+
+def fingerprint_intake_result(intake_res: IntakeResult) -> str:
+    """Compute a deterministic SHA-256 fingerprint of everything a batch contributes.
+
+    Two submissions with the same effective content (active candidates, masked
+    exclusions, and causal-fence leaks) always yield the same fingerprint,
+    regardless of arrival order or duplicated records.
+    """
+    doc = {
+        "active": [candidate_to_dict(c) for c in intake_res.active_candidates],
+        "exclusions": [
+            [e.candidate_id, e.wall_id, e.band_hz, e.reason] for e in intake_res.exclusions
+        ],
+        "future_leaked_ids": list(intake_res.future_leaked_ids),
+    }
+    encoded = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def parse_candidate_dict(raw: Mapping[str, object]) -> WedgeCandidate:
@@ -87,8 +121,8 @@ class ChamberBandIntakeService:
         reference_watermark_ts: float | None = None,
         chamber_id: str = "CH-01",
     ) -> IntakeResult:
-        """Apply causal fence, mask inactive slots, and sort deterministically."""
-        items = list(candidates)
+        """Apply causal fence, mask inactive slots, dedupe repeats, and sort deterministically."""
+        items, duplicate_exclusions = self._dedupe_candidates(list(candidates))
         if items and chamber_id == "CH-01":
             chamber_id = items[0].chamber_id
 
@@ -143,6 +177,7 @@ class ChamberBandIntakeService:
         active.sort(key=lambda c: c.canonical_sort_key())
         masked.sort(key=lambda c: c.canonical_sort_key())
         future_leaked.sort()
+        exclusions.extend(duplicate_exclusions)
         exclusions.sort(key=lambda e: (e.reason, e.band_hz, e.wall_id, e.candidate_id))
 
         band_counts: dict[float, int] = {}
@@ -164,7 +199,45 @@ class ChamberBandIntakeService:
             exclusions=tuple(exclusions),
             future_leaked_ids=tuple(future_leaked),
             band_counts=band_counts,
+            duplicate_candidates=len(duplicate_exclusions),
         )
+
+    @staticmethod
+    def _dedupe_candidates(items: list[WedgeCandidate]) -> tuple[list[WedgeCandidate], list[MaskedExclusion]]:
+        """Keep exactly one record per candidate_id, chosen deterministically.
+
+        Retries and concurrent uploads may repeat the same candidate. Within
+        each duplicate group the survivor is the smallest record under
+        (canonical_sort_key, content_key), so the choice never depends on
+        arrival order; repeats are excluded with reason ``duplicate_candidate``
+        and never counted twice downstream. Groups without duplicates skip all
+        key computation so the common path stays allocation-free.
+        """
+        if not items:
+            return items, []
+        groups: dict[str, list[WedgeCandidate]] = {}
+        for item in items:
+            groups.setdefault(item.candidate_id, []).append(item)
+        if all(len(group) == 1 for group in groups.values()):
+            return items, []
+        deduped: list[WedgeCandidate] = []
+        duplicates: list[MaskedExclusion] = []
+        for group in groups.values():
+            if len(group) == 1:
+                deduped.append(group[0])
+                continue
+            ordered = sorted(group, key=lambda c: (c.canonical_sort_key(), candidate_content_key(c)))
+            deduped.append(ordered[0])
+            for item in ordered[1:]:
+                duplicates.append(
+                    MaskedExclusion(
+                        candidate_id=item.candidate_id,
+                        wall_id=item.wall_id,
+                        band_hz=item.band_hz,
+                        reason="duplicate_candidate",
+                    )
+                )
+        return deduped, duplicates
 
     def _resolve_watermark(
         self,

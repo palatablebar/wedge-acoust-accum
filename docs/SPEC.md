@@ -29,22 +29,30 @@
 | 高基线偏移方差保真 | 输入偏移量 `1e9` 级时方差无有效位塌缩，误差 `<= 1e-12` |
 | 极端排序分归一 | 分值范围 `[-1e6, +1e6]` 内全部权重有限、非活跃项权重为 `0.0`、活跃项和为 `1.0` |
 | 因果水位围栏 | `event_ts > watermark_ts + max_future_skew_s` 的记录全部阻断 |
+| 重复候选去重 | 同批内相同 `candidate_id` 仅计一次，幸存记录按（规范排序键, 内容指纹）确定性选取，与到达顺序无关 |
+| 乱序并发收敛 | 同一组候选批按任意到达顺序提交后，最终权重、归约摘要与隔离墙完全一致（按 `batch_key` 规范序重放） |
+| 幂等重放 | 相同 `batch_key` + 相同内容指纹的重传逐字返回首次发布的回执，不重复计入状态 |
+| 批内容拒收 | 相同 `batch_key` + 不同内容指纹返回 HTTP `409`（`batch_content_mismatch`） |
 | 迟到频带撤回 | 合并后撤回指定子集，归约摘要与未合入该子集的基准状态一致 |
-| 换版与回滚隔离 | 乐观锁冲突返回 `409`，成功切换后清空待提交微批缓冲与旧版桶状态 |
+| 撤回等价与重启复现 | 撤回后权重、排位与隔离墙与从未接收该批时一致；重启后由 WAL 提交日志重放可复现同一状态 |
+| 换版与回滚隔离 | 乐观锁冲突返回 `409`，成功切换后清空待提交微批缓冲与旧版桶状态；换版/回滚推进提交日志纪元（`state_epoch`），旧纪元提交不再参与重放 |
+| 出榜决策回执 | 每份回执携带 `publication`（`mode`: `final`/`provisional` 与 `basis` 决策依据），核对时延与内存估计须落在 `PublicationPolicy` 预算内，超出则临时出榜并延期核对 |
 | 流式内存上限 | 批处理峰值内存随单批规模线性可控，不保留无界历史明细 |
 
 ## 3. SQLite WAL 表结构
 
 - `acoustic_rules`：存储规则版本参数及唯一 `is_active = 1` 标记。
-- `band_commits`：以 `batch_key` 为主键实现幂等提交去重，记录 `status`（`COMMITTED` / `RETRACTED`）、活跃/掩码/撤回计数、水位与归约摘要。
+- `band_commits`：以 `batch_key` 为主键实现幂等提交去重，记录 `status`（`COMMITTED` / `RETRACTED`）、活跃/掩码/撤回计数、水位、归约摘要与 `state_epoch` 纪元围栏；`payload_json` 持久化规范化候选、内容指纹与首次发布回执，供确定性重放与重启恢复。
 - `wedge_checkpoints`：记录版本、步数、权重向量、归约摘要与隔离壁面清单。
+- `store_meta`：存储 `state_epoch` 计数器；每次规则激活或回滚原子递增。
 
 所有写事务均采用 `BEGIN IMMEDIATE`，避免并发读写锁升级冲突。
 
 ## 4. CLI 与 HTTP 契约
 
 - CLI 子命令：`demo`、`bench`、`fault-replay`、`serve`。
-- HTTP 前缀：`/api/v1/acoustic/`，外加 `/healthz` 与 `/routes`；未注册路径返回 HTTP `404` JSON 错误；乐观锁版本冲突返回 HTTP `409`。
+- HTTP 前缀：`/api/v1/acoustic/`，外加 `/healthz` 与 `/routes`；未注册路径返回 HTTP `404` JSON 错误；乐观锁版本冲突返回 HTTP `409`；同批号不同内容重传返回 HTTP `409`（`batch_content_mismatch`）。
+- `POST /api/v1/acoustic/retract`：撤回已提交批并同步重建规范状态，响应携带 `publication` 决策依据；未知 `batch_key` 返回 HTTP `404`。
 
 ## 5. 二期演进兼容约定
 

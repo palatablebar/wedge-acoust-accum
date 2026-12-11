@@ -6,7 +6,7 @@ import json
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from .acoustic_ver_wal.dto import AcousticRuleVersion, OptimisticLockError
+from .acoustic_ver_wal.dto import AcousticRuleVersion, BatchContentMismatchError, OptimisticLockError
 from .coordinator import AcousticAlignmentCoordinator
 
 ROUTE_TABLE = (
@@ -16,6 +16,7 @@ ROUTE_TABLE = (
     {"method": "GET", "path": "/api/v1/acoustic/state", "summary": "Query active rule, weights, watermark, and digest"},
     {"method": "GET", "path": "/api/v1/acoustic/audit", "summary": "Query commits, quarantined walls, and isolation audit"},
     {"method": "POST", "path": "/api/v1/acoustic/rollback", "summary": "Register/switch or roll back acoustic rule version"},
+    {"method": "POST", "path": "/api/v1/acoustic/retract", "summary": "Retract a committed batch and rebuild canonical state"},
 )
 
 
@@ -51,6 +52,8 @@ class AcousticHttpRouter:
             return self._handle_post_wedges(body_bytes)
         if m == "POST" and path == "/api/v1/acoustic/rollback":
             return self._handle_post_rollback(body_bytes)
+        if m == "POST" and path == "/api/v1/acoustic/retract":
+            return self._handle_post_retract(body_bytes)
         return int(HTTPStatus.NOT_FOUND), {"error": "not_found", "method": m, "path": path}
 
     def _handle_post_wedges(self, body_bytes: bytes) -> tuple[int, dict[str, Any]]:
@@ -69,8 +72,23 @@ class AcousticHttpRouter:
                 chamber_id=str(payload.get("chamber_id", "CH-01")),
             )
             return int(HTTPStatus.OK), outcome.to_dict()
+        except BatchContentMismatchError as exc:
+            return int(HTTPStatus.CONFLICT), {"error": "batch_content_mismatch", "batch_key": batch_key, "detail": str(exc)}
         except (KeyError, TypeError, ValueError) as exc:
             return int(HTTPStatus.BAD_REQUEST), {"error": "candidate_validation_failed", "detail": str(exc)}
+
+    def _handle_post_retract(self, body_bytes: bytes) -> tuple[int, dict[str, Any]]:
+        payload, err = self._decode_json(body_bytes)
+        if err is not None or payload is None:
+            return int(HTTPStatus.BAD_REQUEST), err or {"error": "invalid_json"}
+        batch_key = str(payload.get("batch_key", "")).strip()
+        if not batch_key:
+            return int(HTTPStatus.BAD_REQUEST), {"error": "invalid_payload", "detail": "batch_key required"}
+        try:
+            receipt = self._coordinator.retract_batch(batch_key)
+            return int(HTTPStatus.OK), receipt
+        except KeyError as exc:
+            return int(HTTPStatus.NOT_FOUND), {"error": "unknown_batch_key", "detail": str(exc)}
 
     def _handle_post_rollback(self, body_bytes: bytes) -> tuple[int, dict[str, Any]]:
         payload, err = self._decode_json(body_bytes)
